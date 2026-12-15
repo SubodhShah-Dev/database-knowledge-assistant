@@ -1,6 +1,7 @@
 import { Router, type Response } from 'express';
 import { pool } from '../db';
 import { requireAuth } from '../middleware/auth';
+import { limiter } from '../middleware/rateLimit';
 import {
   getConnectionSchema,
   getOwnedConnection,
@@ -198,7 +199,7 @@ async function streamAnswer({
   return answer;
 }
 
-questionsRouter.post('/', requireAuth, async (req, res, next) => {
+questionsRouter.post('/', requireAuth, limiter('questions-user', 30, 60 * 1000, true), async (req, res, next) => {
   const question = String(req.body.question || '').trim();
   const conversationId = Number(req.body.conversationId);
   const requestedMode: unknown = req.body.mode ?? 'auto';

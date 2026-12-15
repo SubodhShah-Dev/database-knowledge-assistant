@@ -7,6 +7,7 @@ import {
   setUser,
   signIn as apiSignIn,
   signUp as apiSignUp,
+  signOut as apiSignOut,
   getUserProfile,
   updateUserProfile
 } from '../api/client';
@@ -45,6 +46,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const logout = useCallback(() => {
+    void apiSignOut();
     clearAuth();
     setTokenState(null);
     setUserState(null);

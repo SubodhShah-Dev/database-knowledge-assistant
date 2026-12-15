@@ -1,6 +1,8 @@
 import { Router } from 'express';
 import { pool } from '../db';
 import { requireAuth } from '../middleware/auth';
+import { limiter } from '../middleware/rateLimit';
+import { writeSecurityAudit } from '../services/securityAudit';
 import {
   decryptSecret,
   encryptSecret,
@@ -62,7 +64,7 @@ function parseInput(body: any, existing?: OwnedConnection): ConnectionInput | { 
   const password = body.password === undefined
     ? existing && !engineChanged ? decryptSecret(existing.password_encrypted) : ''
     : String(body.password);
-  const sslMode = String(body.sslMode ?? body.ssl_mode ?? existing?.ssl_mode ?? 'prefer') as SslMode;
+  const sslMode = String(body.sslMode ?? body.ssl_mode ?? existing?.ssl_mode ?? 'require') as SslMode;
   let connectionUri: string | null = null;
 
   if (!name || name.length > 80) return { error: 'Connection name is required (max 80 characters).' };
@@ -127,7 +129,7 @@ connectionsRouter.get('/', requireAuth, async (req, res, next) => {
   }
 });
 
-connectionsRouter.post('/', requireAuth, async (req, res, next) => {
+connectionsRouter.post('/', requireAuth, limiter('connection-create', 10, 60 * 60 * 1000, true), async (req, res, next) => {
   try {
     const input = parseInput(req.body);
     if ('error' in input) return res.status(400).json({ error: input.error });
@@ -163,6 +165,7 @@ connectionsRouter.post('/', requireAuth, async (req, res, next) => {
         input.sslMode
       ]
     );
+    void writeSecurityAudit({ actorUserId: req.user!.id, eventType: 'connection.create', resourceType: 'database_connection', resourceId: rows[0].id, outcome: 'success', requestId: req.requestId });
     res.status(201).json(rows[0]);
   } catch (error: any) {
     if (error instanceof HostGuardError) {
@@ -178,7 +181,7 @@ connectionsRouter.post('/', requireAuth, async (req, res, next) => {
   }
 });
 
-connectionsRouter.get('/:id/schema', requireAuth, async (req, res, next) => {
+connectionsRouter.get('/:id/schema', requireAuth, limiter('schema-introspection', 20, 15 * 60 * 1000, true), async (req, res, next) => {
   try {
     const { rows } = await pool.query(
       'SELECT * FROM database_connections WHERE id = $1 AND owner_id = $2',
@@ -316,6 +319,7 @@ connectionsRouter.delete('/:id', requireAuth, async (req, res, next) => {
     await client.query('COMMIT');
     await invalidateDatabaseConnection(String(req.params.id));
     invalidateSchemaCache(String(req.params.id));
+    void writeSecurityAudit({ actorUserId: req.user!.id, eventType: 'connection.delete', resourceType: 'database_connection', resourceId: String(req.params.id), outcome: 'success', requestId: req.requestId });
     res.json({ ok: true });
   } catch (error) {
     await client.query('ROLLBACK').catch(() => undefined);
@@ -325,7 +329,7 @@ connectionsRouter.delete('/:id', requireAuth, async (req, res, next) => {
   }
 });
 
-connectionsRouter.post('/:id/test', requireAuth, async (req, res, next) => {
+connectionsRouter.post('/:id/test', requireAuth, limiter('connection-test', 10, 15 * 60 * 1000, true), async (req, res, next) => {
   try {
     const { rows } = await pool.query(
       'SELECT * FROM database_connections WHERE id = $1 AND owner_id = $2',

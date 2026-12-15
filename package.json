@@ -1,5 +1,9 @@
 {
   "name": "database-knowledge-assistant",
+  "version": "1.0.0",
+  "description": "Desktop client for Database Knowledge Assistant",
+  "author": "Database Knowledge Assistant",
+  "desktopName": "Database Knowledge Assistant",
   "private": true,
   "workspaces": [
     "apps/frontend",
@@ -17,14 +21,65 @@
     "docker:down": "docker compose down",
     "docker:ps": "docker compose ps",
     "docker:logs": "docker compose logs -f",
-    "db:setup": "docker compose exec -T app-postgres psql -U app_user -d database_knowledge_assistant < apps/backend/schema.sql && npm run seed",
+    "db:setup": "docker compose exec -T app-postgres psql -U app_user -d database_knowledge_assistant < apps/backend/schema.sql && npm run db:migrate -w apps/backend && npm run seed",
+    "db:migrate": "npm run db:migrate -w apps/backend",
     "test": "npm run test -w apps/backend",
     "test:e2e": "npm run test:e2e -w apps/frontend",
     "typecheck": "npm run typecheck -w apps/backend && npm run typecheck -w apps/frontend",
     "build": "npm run build -w apps/backend && npm run build -w apps/frontend",
-    "seed": "npm run seed -w apps/backend"
+    "seed": "npm run seed -w apps/backend",
+    "desktop:dev": "npm run build:desktop -w apps/frontend && electron desktop/main.cjs",
+    "build:desktop": "npm run build -w apps/frontend -- --mode desktop",
+    "desktop:dist": "npm run build:desktop && electron-builder"
   },
   "devDependencies": {
-    "concurrently": "^9.1.2"
+    "concurrently": "^9.1.2",
+    "electron": "^42.11.16",
+    "electron-builder": "^26.0.12"
+  },
+  "main": "desktop/main.cjs",
+  "build": {
+    "appId": "com.databaseknowledgeassistant.desktop",
+    "productName": "Database Knowledge Assistant",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "desktop/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "apps/frontend/dist",
+        "to": "frontend"
+      }
+    ],
+    "win": {
+      "target": [
+        "nsis"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "linux": {
+      "target": [
+        "AppImage"
+      ],
+      "category": "Office",
+      "syncDesktopName": true
+    }
+  },
+  "allowScripts": {
+    "electron@42.11.18": true,
+    "bcrypt@6.0.0": true,
+    "electron-winstaller@5.4.0": true,
+    "esbuild@0.28.2": true,
+    "esbuild@0.25.12": true
+  },
+  "overrides": {
+    "tar": "^8.1.8",
+    "glob": "^15.0.5",
+    "minimatch": "^11.0.13"
   }
 }

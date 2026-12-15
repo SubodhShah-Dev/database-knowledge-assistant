@@ -16,7 +16,7 @@ export type TargetConfig = {
 
 function sslOption(mode: SslMode) {
   if (mode === 'disable') return false;
-  if (mode === 'verify-ca' || mode === 'verify-full') return { rejectUnauthorized: true };
+  if (mode === 'verify-ca' || mode === 'verify-full' || mode === 'require') return { rejectUnauthorized: true };
   return { rejectUnauthorized: false };
 }
 
@@ -62,6 +62,9 @@ export function safeConnectionError(error: any): string {
 
 export async function testConnection(config: TargetConfig) {
   try {
+    if (process.env.NODE_ENV === 'production' && ['disable', 'allow', 'prefer'].includes(config.sslMode)) {
+      return { ok: false as const, error: 'Production database connections require verified TLS (SSL mode: require or verify-full).' };
+    }
     await assertHostAllowed(config.host);
   } catch (error) {
     return { ok: false as const, error: safeConnectionError(error) };
@@ -97,6 +100,13 @@ export async function testConnection(config: TargetConfig) {
 
     const roleIsSuperuser = Boolean(role.rows[0]?.rolsuper);
     const canWrite = Boolean(grants.rows[0]?.can_write);
+
+    if (roleIsSuperuser || canWrite) {
+      return {
+        ok: false as const,
+        error: 'Use a non-superuser PostgreSQL account with SELECT-only access to the target tables.'
+      };
+    }
 
     return {
       ok: true as const,

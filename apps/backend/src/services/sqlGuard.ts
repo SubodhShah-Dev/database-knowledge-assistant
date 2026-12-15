@@ -28,6 +28,12 @@ const MUTATING = new Set([
   'show'
 ]);
 
+const UNSAFE_FUNCTIONS = new Set([
+  'pg_read_file', 'pg_read_binary_file', 'pg_ls_dir', 'pg_stat_file', 'pg_sleep', 'pg_sleep_for',
+  'pg_sleep_until', 'pg_logfile_rotate', 'pg_notify', 'pg_advisory_lock', 'pg_advisory_xact_lock',
+  'nextval', 'setval', 'lo_import', 'lo_export', 'dblink', 'dblink_exec', 'set_config'
+]);
+
 function isSelectLike(node: any): boolean {
   if (!node || typeof node !== 'object') return false;
   if (node.type === 'select') return true;
@@ -81,6 +87,9 @@ function assertSelectOnly(statement: any, sql: string) {
     }
     if (node.type === 'select' && node.for) {
       throw new SqlValidationError('Row locking clauses are not allowed.', sql);
+    }
+    if (node.type === 'call' && UNSAFE_FUNCTIONS.has(String(node.function?.name ?? node.name?.name ?? '').toLowerCase())) {
+      throw new SqlValidationError('This SQL function is not allowed.', sql);
     }
     if (node.type === 'with' && Array.isArray(node.bind)) {
       for (const bind of node.bind) {

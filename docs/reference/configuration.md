@@ -68,7 +68,8 @@ app. Stored API keys are envelope-encrypted; environment values remain the fallb
 | `DB_CONNECT_TIMEOUT_MS` | `5000` | — |
 | `MYSQL_CONNECT_TIMEOUT_MS` | `15000` | Falls back to `DB_CONNECT_TIMEOUT_MS` |
 | `MYSQL_RECORD_COUNT_TIMEOUT_MS` | `30000` | — |
-| `DB_ALLOWED_HOSTS` | empty | Comma-separated hostnames, IPs, or CIDRs; empty allows any host except blocked link-local/cloud metadata addresses. |
+| `DB_ALLOWED_HOSTS` | empty | Comma-separated hostnames, IPs, or CIDRs. In production, private and loopback targets require an explicit entry; cloud metadata and link-local addresses remain blocked. |
+| `TRUST_PROXY_HOPS` | unset | Integer count of trusted reverse proxy hops. Keep unset for direct access; Render uses `1`. |
 | `MAX_CONNECTIONS_PER_USER` | `20` | — |
 | `MAX_SELECTED_TABLES` | `100` | — |
 

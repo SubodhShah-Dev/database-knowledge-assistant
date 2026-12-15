@@ -3,6 +3,13 @@ import { lookup as resolveHost } from 'node:dns/promises';
 import { BlockList, isIP, Socket } from 'node:net';
 
 const blocked = new BlockList();
+const privateAddresses = new BlockList();
+privateAddresses.addSubnet('10.0.0.0', 8, 'ipv4');
+privateAddresses.addSubnet('172.16.0.0', 12, 'ipv4');
+privateAddresses.addSubnet('192.168.0.0', 16, 'ipv4');
+privateAddresses.addSubnet('127.0.0.0', 8, 'ipv4');
+privateAddresses.addSubnet('::1', 128, 'ipv6');
+privateAddresses.addSubnet('fc00::', 7, 'ipv6');
 
 blocked.addSubnet('169.254.0.0', 16, 'ipv4');
 blocked.addSubnet('224.0.0.0', 4, 'ipv4');
@@ -111,6 +118,10 @@ function isBlockedAddress(address: string): boolean {
 function assertAddressAllowed(address: string, allowlist: Allowlist | null) {
   if (isBlockedAddress(address)) throw new HostGuardError();
   const normalized = normalizeAddress(address);
+  if (process.env.NODE_ENV === 'production' && privateAddresses.check(normalized.address, normalized.family === 6 ? 'ipv6' : 'ipv4')) {
+    const explicitlyAllowed = allowlist?.addresses.check(normalized.address, normalized.family === 6 ? 'ipv6' : 'ipv4');
+    if (!explicitlyAllowed) throw new HostGuardError('Private database addresses must be explicitly listed in DB_ALLOWED_HOSTS.');
+  }
   if (
     allowlist &&
     !allowlist.addresses.check(normalized.address, normalized.family === 6 ? 'ipv6' : 'ipv4')
@@ -128,6 +139,11 @@ function assertResolvedAllowed(hostname: string, addresses: LookupAddress[]) {
 
   for (const item of addresses) {
     if (isBlockedAddress(item.address)) throw new HostGuardError();
+    const normalized = normalizeAddress(item.address);
+    if (process.env.NODE_ENV === 'production' && privateAddresses.check(normalized.address, normalized.family === 6 ? 'ipv6' : 'ipv4')) {
+      const explicitlyAllowed = hostnameAllowed || allowlist?.addresses.check(normalized.address, normalized.family === 6 ? 'ipv6' : 'ipv4');
+      if (!explicitlyAllowed) throw new HostGuardError('Private database addresses must be explicitly listed in DB_ALLOWED_HOSTS.');
+    }
     if (allowlist && !hostnameAllowed) {
       const normalized = normalizeAddress(item.address);
       if (
@@ -142,7 +158,7 @@ function assertResolvedAllowed(hostname: string, addresses: LookupAddress[]) {
   }
 }
 
-export async function assertHostAllowed(host: string) {
+export async function resolveHostAllowed(host: string): Promise<string[]> {
   const value = normalizeHost(host);
   if (!value || value.startsWith('/') || /\s/.test(value)) {
     throw new HostGuardError('Enter a valid database host or IP address.');
@@ -152,7 +168,7 @@ export async function assertHostAllowed(host: string) {
   const family = isIP(value);
   if (family === 4 || family === 6) {
     assertAddressAllowed(value, parseAllowlist());
-    return;
+    return [value];
   }
 
   let addresses: LookupAddress[];
@@ -162,6 +178,11 @@ export async function assertHostAllowed(host: string) {
     throw new HostGuardError('The database host could not be resolved.', 'HOST_UNRESOLVED');
   }
   assertResolvedAllowed(value, addresses);
+  return addresses.map(item => item.address);
+}
+
+export async function assertHostAllowed(host: string) {
+  await resolveHostAllowed(host);
 }
 
 export function guardedLookup(

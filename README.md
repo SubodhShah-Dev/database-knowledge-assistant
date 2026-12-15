@@ -88,6 +88,29 @@ web app together. Open `http://localhost:5173`; the API listens on
 Back up `CONNECTION_ENCRYPTION_KEY` and `CONNECTION_RECOVERY_PASSPHRASE` offline,
 separate from the repository. Losing both makes all stored credentials unrecoverable.
 
+## Desktop app (Windows and Linux)
+
+The desktop installer packages the frontend in an Electron window; the API and
+app PostgreSQL database remain hosted services. Local development uses
+`http://localhost:4000`. Downloadable builds must set `VITE_API_URL` to the
+deployed HTTPS API URL before packaging. The desktop frontend is served at
+`http://127.0.0.1:4173`, which must be included in the API's `FRONTEND_ORIGIN`
+alongside the web app origin.
+
+For a local build, install dependencies with `npm install`, then create a platform installer:
+
+```bash
+npm run desktop:dist -- --linux   # AppImage
+npm run desktop:dist -- --win     # Windows installer (build on Windows or CI)
+npx electron-builder --win dir    # Windows portable app folder, also buildable on Linux
+```
+
+Packages are written to `release/`. To publish user downloads, set the GitHub
+repository variable `VITE_API_URL` to the deployed API URL, push a version tag
+such as `v1.0.0`, and the desktop workflow builds Windows and Linux installers
+and attaches them to a GitHub Release. `npm run desktop:dev` remains for local
+development with the local API.
+
 See [Quickstart](docs/getting-started/quickstart.md),
 [Local setup](docs/getting-started/local-setup.md), and the
 [Configuration reference](docs/reference/configuration.md) for details.
