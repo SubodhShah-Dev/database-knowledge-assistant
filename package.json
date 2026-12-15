@@ -1,6 +1,6 @@
 {
   "name": "database-knowledge-assistant",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Desktop client for Database Knowledge Assistant",
   "author": "Database Knowledge Assistant",
   "desktopName": "Database Knowledge Assistant",
@@ -64,10 +64,25 @@
     },
     "linux": {
       "target": [
-        "AppImage"
+        "AppImage",
+        "flatpak"
       ],
       "category": "Office",
       "syncDesktopName": true
+    },
+    "flatpak": {
+      "artifactName": "Database-Knowledge-Assistant-${version}-${arch}.${ext}",
+      "runtimeVersion": "26.08",
+      "baseVersion": "26.08",
+      "branch": "stable",
+      "finishArgs": [
+        "--socket=wayland",
+        "--socket=x11",
+        "--share=ipc",
+        "--device=dri",
+        "--share=network",
+        "--talk-name=org.freedesktop.Notifications"
+      ]
     },
     "mac": {
       "target": [
