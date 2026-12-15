@@ -100,7 +100,7 @@ alongside the web app origin.
 For a local build, install dependencies with `npm install`, then create a platform installer:
 
 ```bash
-npm run desktop:dist -- --linux   # AppImage
+npm run desktop:dist -- --linux   # AppImage and Flatpak bundle
 npm run desktop:dist -- --win     # Windows installer (build on Windows or CI)
 npm run desktop:dist -- --mac     # macOS DMG and ZIP (build on macOS or CI)
 npx electron-builder --win dir    # Windows portable app folder, also buildable on Linux
@@ -112,6 +112,15 @@ such as `v1.0.0`, and the desktop workflow builds Windows, Linux, and macOS inst
 and attaches them to a GitHub Release. macOS builds are unsigned unless Apple signing
 credentials and notarization are configured; users may see Gatekeeper warnings.
 `npm run desktop:dev` remains for local development with the local API.
+
+On Omarchy or another Arch-based distribution, install Flatpak support once,
+then install the downloaded bundle. It adds the app to the desktop launcher:
+
+```bash
+sudo pacman -S flatpak
+flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+flatpak install --user ./Database-Knowledge-Assistant-*-x86_64.flatpak
+```
 
 See [Quickstart](docs/getting-started/quickstart.md),
 [Local setup](docs/getting-started/local-setup.md), and the
