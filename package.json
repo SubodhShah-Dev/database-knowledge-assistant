@@ -1,6 +1,6 @@
 {
   "name": "database-knowledge-assistant",
-  "version": "1.0.0",
+  "version": "1.0.2",
   "description": "Desktop client for Database Knowledge Assistant",
   "author": "Database Knowledge Assistant",
   "desktopName": "Database Knowledge Assistant",
@@ -30,7 +30,7 @@
     "seed": "npm run seed -w apps/backend",
     "desktop:dev": "npm run build:desktop -w apps/frontend && electron desktop/main.cjs",
     "build:desktop": "npm run build -w apps/frontend -- --mode desktop",
-    "desktop:dist": "npm run build:desktop && electron-builder"
+    "desktop:dist": "npm run build:desktop && electron-builder --publish never"
   },
   "devDependencies": {
     "concurrently": "^9.1.2",
