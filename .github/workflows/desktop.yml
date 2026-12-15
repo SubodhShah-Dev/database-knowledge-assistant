@@ -18,9 +18,11 @@ jobs:
             target: --win
           - os: ubuntu-latest
             target: --linux
+          - os: macos-latest
+            target: --mac
     runs-on: ${{ matrix.os }}
     env:
-      VITE_API_URL: ${{ vars.VITE_API_URL }}
+      VITE_API_URL: ${{ vars.VITE_API_URL || secrets.VITE_API_URL }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -30,7 +32,11 @@ jobs:
       - run: npm ci
       - name: Require hosted API URL
         shell: bash
-        run: test -n "$VITE_API_URL"
+        run: |
+          if [[ -z "$VITE_API_URL" ]]; then
+            echo "::error::Set VITE_API_URL as a GitHub Actions repository variable or secret."
+            exit 1
+          fi
       - run: npm run desktop:dist -- ${{ matrix.target }}
       - uses: actions/upload-artifact@v4
         with:
