@@ -43,6 +43,23 @@ export async function runReadOnlyQuery(
 
   try {
     await client.query('BEGIN TRANSACTION READ ONLY');
+    const role = await client.query<{ rolsuper: boolean; can_write: boolean }>(`
+      SELECT r.rolsuper,
+        EXISTS (
+          SELECT 1 FROM information_schema.tables t
+          WHERE t.table_schema NOT IN ('pg_catalog', 'information_schema')
+            AND t.table_type = 'BASE TABLE'
+            AND (
+              has_table_privilege(current_user, format('%I.%I', t.table_schema, t.table_name), 'INSERT')
+              OR has_table_privilege(current_user, format('%I.%I', t.table_schema, t.table_name), 'UPDATE')
+              OR has_table_privilege(current_user, format('%I.%I', t.table_schema, t.table_name), 'DELETE')
+            )
+        ) AS can_write
+      FROM pg_roles r WHERE r.rolname = current_user
+    `);
+    if (role.rows[0]?.rolsuper || role.rows[0]?.can_write) {
+      throw new Error('Use a non-superuser database account with SELECT-only grants.');
+    }
     await client.query("SELECT set_config('statement_timeout', $1, true)", [String(timeoutMs)]);
     await client.query("SELECT set_config('idle_in_transaction_session_timeout', $1, true)", [
       String(timeoutMs)

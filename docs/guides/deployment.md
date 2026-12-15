@@ -1,7 +1,6 @@
-# Deploying Database Knowledge Assistant (Vercel + Render + Neon)
+# Deploying Database Knowledge Assistant (Render + Neon)
 
-A start-to-end runbook for running the whole app in production: the React SPA on
-Vercel, the Express API on Render, and PostgreSQL on Neon.
+A runbook for deploying the React SPA, Express API, and PostgreSQL app database.
 
 ---
 
@@ -9,14 +8,14 @@ Vercel, the Express API on Render, and PostgreSQL on Neon.
 
 | Component | Host     | Artifact                                   |
 | --------- | -------- | ------------------------------------------ |
-| Web app   | Vercel   | `apps/frontend` → static `dist/`           |
+| Web app   | Static host | `apps/frontend` → static `dist/`        |
 | API       | Render   | `apps/backend` → `node dist/server.js`     |
 | Database  | Neon     | PostgreSQL 16 (app schema + user data)     |
 | LLM       | External | Any OpenAI-compatible provider (Groq, …)   |
 
 ```
 Browser
-  │  https://<app>.vercel.app            (static SPA, React Router)
+  │  https://<app-domain>                (static SPA, React Router)
   │  fetch /api/* with Bearer JWT (HttpOnly cookie on same-site hosts)
   ▼
 https://<service>.onrender.com          (Express, SSE for answers)
@@ -91,6 +90,8 @@ services:
         value: production
       - key: DATABASE_URL
         sync: false
+      - key: MIGRATION_DATABASE_URL
+        sync: false
       - key: JWT_SECRET
         sync: false
       - key: CONNECTION_ENCRYPTION_KEY
@@ -117,8 +118,7 @@ Do **not** add `PORT` to the Blueprint. Render injects it at runtime.
 
 ### Node version pin
 
-`bcrypt@5.x` ships N-API prebuilds; pinning Node avoids a surprise native compile on
-the host. Render's default Node version moves forward over time (24.x for services
+`bcrypt@6.x` supports the pinned Node runtime. Render's default Node version moves forward over time (24.x for services
 created after 2026-10-21), so the pin matters.
 
 - `.nvmrc` containing `22`
@@ -152,9 +152,8 @@ when it is not. This lets Render's healthcheck catch database outages.
    ```
 
 3. Open the Neon SQL editor (or use `psql` with the direct URL) and run the entire
-   `apps/backend/schema.sql`. On a fresh database this creates every table, including
-   `user_models`, `user_api_keys`, and the `first_name` / `last_name` columns on
-   `users`.
+   `apps/backend/schema.sql`. On a fresh database this creates the application tables
+   and additive security support tables.
 
 4. **Existing database only:** `schema.sql` is create-only, so new columns are not
    added to tables that already exist. Run these once:
@@ -192,13 +191,20 @@ Set these at minimum:
 | --- | --- |
 | `NODE_ENV` | `production` (already in `render.yaml`) |
 | `DATABASE_URL` | Neon **pooled** URL with `?sslmode=require` |
+| `MIGRATION_DATABASE_URL` | Neon **direct** (unpooled) URL; used for advisory-lock migrations |
 | `JWT_SECRET` | 32+ random characters |
 | `CONNECTION_ENCRYPTION_KEY` | Exactly 32 bytes, base64 or hex |
 | `CONNECTION_RECOVERY_PASSPHRASE` | 12+ characters; required at startup in production |
 | `FRONTEND_ORIGIN` | Exact Vercel URL, e.g. `https://<app>.vercel.app` (no trailing `/`) |
+| `TRUST_PROXY_HOPS` | `1` for Render; only set to the actual trusted proxy hop count |
 | `LLM_BASE_URL` | e.g. `https://api.groq.com/openai/v1` |
 | `LLM_API_KEY` | Provider API key |
 | `LLM_MODEL` | e.g. `openai/gpt-oss-120b` |
+
+The API start command runs forward-only migrations under a PostgreSQL advisory lock
+using `MIGRATION_DATABASE_URL` (direct), while runtime requests use pooled `DATABASE_URL`.
+It baselines an existing initialized schema and verifies checksums of applied files;
+never edit an applied migration. No table or volume reset is performed.
 
 Optional tuning such as `SQL_MAX_ROWS`, `SQL_TIMEOUT_MS`, `DB_ALLOWED_HOSTS`, and
 `CONNECTION_ENCRYPTION_KEY_VERSION` is documented once in the
@@ -219,10 +225,15 @@ missing recovery passphrase — see `apps/backend/src/services/securityConfig.ts
 - HTTP responses, including SSE streams, can stay open for up to 100 minutes.
 - Render may restart a free service at any time, and the filesystem is ephemeral
   (this app keeps all state in Neon, so that is fine).
-- There is a service-initiated traffic threshold for unusually high outbound volume.
+- Render's Hobby workspace includes 5 GB monthly outbound bandwidth shared across API
+  responses and target-database/LLM traffic. Free services can be suspended after the
+  limit if there is no payment method.
+- Render describes free services as preview and hobby resources, not production.
+- Neon Free currently includes 100 compute-hours, 1 GB storage, and 5 GB egress per
+  project. Treat it as a pilot tier, not a reliability guarantee.
 
-For an always-on demo or real production use, switch the service to the Starter plan
-($7/month). Everything else in this guide stays the same.
+For users who depend on the service, use paid always-on API compute and monitor
+database and outbound usage. Free hosting is suitable for a demo or limited pilot.
 
 ### Generate secrets locally
 
@@ -263,9 +274,10 @@ model. Create the first real user through the signup form on the deployed site.
 
 ---
 
-## 7. Frontend — Vercel
+## 7. Frontend — static host
 
-1. Import the GitHub repository into Vercel.
+1. Create a static site from the repository (for example Render Static Site, or Vercel
+   for a personal non-commercial project).
 2. Configure the project:
    - **Root Directory:** `apps/frontend`
    - **Framework preset:** Vite
@@ -279,19 +291,22 @@ model. Create the first real user through the signup form on the deployed site.
    | `VITE_API_URL`           | `https://<service>.onrender.com` (no trailing `/`) |
    | `VITE_SHOW_DEMO_ACCOUNTS`| `false`                                         |
 
-4. Deploy and copy the production URL (for example `https://<app>.vercel.app`).
+4. Deploy and copy the production URL.
+
+Vercel's free Hobby plan is limited to personal, non-commercial use. For a commercial
+or professional product, use a paid plan or another host whose terms fit.
 
 ---
 
 ## 8. Close the CORS loop
 
-1. In the Render Dashboard, open the `dka-api` service and set `FRONTEND_ORIGIN` to
-   the exact Vercel production URL, with scheme and no trailing slash.
+1. In Render, set `FRONTEND_ORIGIN` to the exact web URL and the desktop origin,
+   comma-separated, for example `https://<app-domain>,http://127.0.0.1:4173`.
 2. Save. Render redeploys when environment variables change; if it does not start a
    deploy automatically, trigger a manual deploy so the new value is picked up.
 
-`cors()` accepts a single origin string. Adding a custom domain later requires either
-pointing `FRONTEND_ORIGIN` at it or changing the code to allow a list.
+`FRONTEND_ORIGIN` accepts a comma-separated origin list. Add every web custom domain
+and `http://127.0.0.1:4173` for desktop clients.
 
 ---
 
@@ -303,7 +318,7 @@ curl -s https://<service>.onrender.com/api/health
 # → {"ok":true,"message":"API is running","database":"connected",...}
 
 # 2. Frontend loads and can reach the API
-#    Open https://<app>.vercel.app, sign up / log in, watch the Network tab.
+#    Open your static-site URL, sign up / log in, watch the Network tab.
 ```
 
 In the browser:
@@ -321,14 +336,38 @@ In the browser:
 
 ---
 
-## 10. Troubleshooting
+## 10. Desktop downloads
+
+1. Deploy the hosted API and web site first; the desktop installer is only the UI.
+   Users do not run your API or app database locally.
+2. On GitHub, open **Settings → Secrets and variables → Actions → Variables** and
+   add `VITE_API_URL` with the public HTTPS API URL (no trailing slash).
+3. Make the repository public if downloads should be available to everyone.
+4. Create and push a version tag after deployment is live:
+
+   ```bash
+   git tag v1.0.0
+   git push origin v1.0.0
+   ```
+
+5. The desktop workflow builds a Windows installer and Linux AppImage, then attaches
+   them to the repository's **Releases** page. Share that page; users choose the
+   installer for their operating system.
+
+The workflow fails if `VITE_API_URL` is missing, so it cannot silently ship an
+installer pointed at `localhost`. Users need internet access and accounts on the
+hosted service. The API must be able to reach each target database. A database bound
+to a user's laptop or private office network needs a self-hosted API/VPN or a separate
+local-agent design.
+
+## 11. Troubleshooting
 
 | Symptom                                        | Cause / fix                                                                 |
 | ---------------------------------------------- | --------------------------------------------------------------------------- |
 | API exits at startup with `SecurityConfigError`| Missing/weak `JWT_SECRET`, bad-length `CONNECTION_ENCRYPTION_KEY`, or missing `CONNECTION_RECOVERY_PASSPHRASE` in production. |
 | Build fails with `tsc: not found`              | `npm ci` skipped devDependencies; keep `--include=dev` in `render.yaml`.     |
 | Browser CORS error on `/api/*`                 | `FRONTEND_ORIGIN` does not exactly match the site origin, or has a trailing slash. Update and redeploy. |
-| 404 when refreshing `/settings/models`         | SPA rewrite missing or `vercel.json` not in the Vercel root directory.      |
+| 404 when refreshing `/settings/models`         | SPA fallback/rewrite is missing from the static host configuration.         |
 | Login returns 500 after an upgrade            | Schema is behind: run the `ALTER TABLE users ...` statements from section 4.|
 | Answers fail with 503                          | LLM provider unreachable or misconfigured; check `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`. |
 | First request is slow / SSE stalls on wake     | Render free service spun down after 15 idle minutes; the next request takes ~1 min. Upgrade to Starter for always-on. |
@@ -337,23 +376,29 @@ In the browser:
 
 ---
 
-## 11. Security and ongoing operations
+## 12. Security and ongoing operations
 
 - Never commit `.env` or real secrets; `.env` is gitignored — set values in the
   platform dashboards and in Render's `sync: false` prompts.
 - Back up `CONNECTION_ENCRYPTION_KEY` and `CONNECTION_RECOVERY_PASSPHRASE` offline.
+- Create read-only credentials on every target database. SQL queries also run in
+  read-only transactions; MongoDB connections are rejected when the API detects
+  write-capable roles.
+- In production, private and loopback target addresses are blocked unless explicitly
+  allowlisted in `DB_ALLOWED_HOSTS`. Restrict that allowlist to the precise target
+  hostname or CIDR ranges you operate.
 - To rotate the encryption key: bump `CONNECTION_ENCRYPTION_KEY_VERSION`, deploy the
   new key, and re-encrypt existing secrets using the recovery flow
   (`POST /api/recovery/validate`, then restart).
-- Schema changes to `apps/backend/schema.sql` are create-only. For an existing
-  database, also apply explicit `ALTER TABLE` / `CREATE INDEX` statements and then
-  restart the API.
-- Redeploy flow: push to the default branch → Render and Vercel rebuild
-  automatically. If the schema changed, apply the migration first.
+- Keep `apps/backend/schema.sql` as a fresh-install bootstrap. For later schema
+  changes, add a new numbered SQL file under `apps/backend/migrations/`; deployment
+  applies it before the API starts. Migrations must be forward-only and additive where
+  possible.
+- Redeploy flow: push to the default branch → Render and Vercel rebuild automatically.
 
 ---
 
-## 12. Railway (signups paused)
+## 13. Railway (signups paused)
 
 Railway paused new signups after the October 21 security incident and has not
 announced a reopening date ([status.railway.com](https://status.railway.com)).

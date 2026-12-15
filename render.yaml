@@ -20,9 +20,15 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
+      # Render's router is one trusted hop in front of this service.
+      - key: TRUST_PROXY_HOPS
+        value: "1"
       # Neon pooled connection string (host contains -pooler). Use the direct
       # (non-pooled) URL only for schema setup and seeding, run from your machine.
       - key: DATABASE_URL
+        sync: false
+      # Direct Neon connection for advisory-lock migrations at process startup.
+      - key: MIGRATION_DATABASE_URL
         sync: false
       - key: JWT_SECRET
         sync: false

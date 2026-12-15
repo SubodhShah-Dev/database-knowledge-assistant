@@ -2,7 +2,7 @@ import { resolveSrv } from 'node:dns/promises';
 import { MongoClient, type Document } from 'mongodb';
 import mysql from 'mysql2/promise';
 import type { Pool } from 'pg';
-import { assertHostAllowed, HostGuardError } from './hostGuard';
+import { assertHostAllowed, guardedLookup, HostGuardError, resolveHostAllowed } from './hostGuard';
 import {
   getPool,
   invalidatePools,
@@ -157,6 +157,9 @@ function timeoutMs(engine?: NonNullable<TargetConfig['engine']>) {
 }
 
 export async function validateConnectionTarget(config: TargetConfig) {
+  if (process.env.NODE_ENV === 'production' && ['disable', 'allow', 'prefer'].includes(config.sslMode)) {
+    throw new TargetConfigurationError('Production database connections require verified TLS (SSL mode: require or verify-full).');
+  }
   await assertNetworkHost(config);
 }
 
@@ -341,6 +344,9 @@ function normalizeRows(
 }
 
 async function assertNetworkHost(config: TargetConfig) {
+  if (process.env.NODE_ENV === 'production' && ['disable', 'allow', 'prefer'].includes(config.sslMode)) {
+    throw new TargetConfigurationError('Production database connections require verified TLS (SSL mode: require or verify-full).');
+  }
   if (config.engine === 'mongodb') {
     if (!config.connectionUri) throw new TargetConfigurationError('A MongoDB connection URI is required.');
     const parsed = parseMongoUri(config.connectionUri);
@@ -364,15 +370,21 @@ async function assertNetworkHost(config: TargetConfig) {
 
 async function mysqlConnection(config: TargetConfig) {
   await assertNetworkHost(config);
+  const resolvedAddresses = await resolveHostAllowed(config.host);
+  const pinnedHost = resolvedAddresses[0];
+  if (!pinnedHost) throw new HostGuardError('The database host could not be resolved.', 'HOST_UNRESOLVED');
   const options = {
-    host: config.host,
+    host: pinnedHost,
     port: config.port,
     database: config.database,
     user: config.user,
     password: config.password,
     connectTimeout: timeoutMs('mysql'),
     multipleStatements: false,
-    ssl: config.sslMode === 'disable' ? undefined : { rejectUnauthorized: ['verify-ca', 'verify-full'].includes(config.sslMode) }
+    ssl: config.sslMode === 'disable' ? undefined : {
+      rejectUnauthorized: ['require', 'verify-ca', 'verify-full'].includes(config.sslMode),
+      servername: config.host
+    }
   };
   for (let attempt = 0; ; attempt += 1) {
     try {
@@ -394,6 +406,21 @@ async function queryMysqlRows<T extends object>(
 ): Promise<T[]> {
   const [rows] = await connection.query(query);
   return rows as T[];
+}
+
+async function assertMysqlReadOnlyRole(connection: mysql.Connection) {
+  const grants = await queryMysqlRows<Record<string, string>>(connection, 'SHOW GRANTS FOR CURRENT_USER()');
+  const lines = grants.flatMap(row => Object.values(row)).map(value => String(value).toUpperCase());
+  const readOnlyGrants = lines.length > 0 && lines.every(line => {
+    if (/\bWITH GRANT OPTION\b/.test(line)) return false;
+    const match = /^GRANT\s+(.+?)\s+ON\s/i.exec(line);
+    if (!match) return false;
+    const privileges = match[1].split(',').map(value => value.trim());
+    return privileges.every(privilege => ['SELECT', 'SHOW VIEW', 'USAGE', 'REPLICATION CLIENT'].includes(privilege));
+  });
+  if (!readOnlyGrants) {
+    throw new TargetConfigurationError('Use a MySQL account with SELECT-only grants. The current account is not verified as read-only.');
+  }
 }
 
 function mysqlCountStageError(stage: string, error: unknown): Error {
@@ -695,13 +722,14 @@ export async function testDatabaseConnection(config: TargetConfig, connectionId:
     if (config.engine === 'mysql') {
       const connection = await mysqlConnection(config);
       try {
+        await assertMysqlReadOnlyRole(connection);
         const rows = await queryMysqlRows<{ version: string }>(connection, 'SELECT VERSION() AS version');
         return {
           ok: true as const,
           serverVersion: rows[0]?.version ?? 'MySQL-compatible',
-          sessionReadOnly: false,
+          sessionReadOnly: true,
           roleIsSuperuser: false,
-          warning: 'Use a database account with read-only privileges for safety.'
+          warning: null
         };
       } finally {
         await connection.end();
@@ -710,49 +738,13 @@ export async function testDatabaseConnection(config: TargetConfig, connectionId:
 
     await assertNetworkHost(config);
     const client = await getMongoClient(config, connectionId);
-    await client.db(config.database).command({ ping: 1 });
-
-    let roleIsWriteCapable = false;
-    try {
-      const status = await client.db(config.database).command({ connectionStatus: 1 });
-      const authenticatedUsers = status?.authenticatedUsers ?? [];
-      const writeRoles = new Set([
-        'readWrite',
-        'readWriteAnyDatabase',
-        'dbAdmin',
-        'dbAdminAnyDatabase',
-        'dbOwner',
-        'clusterAdmin',
-        'restore',
-        'root',
-        'backup'
-      ]);
-      for (const user of authenticatedUsers) {
-        for (const role of user.roles ?? []) {
-          if (writeRoles.has(role.role)) {
-            roleIsWriteCapable = true;
-          }
-        }
-      }
-    } catch {
-      // connectionStatus may be unavailable or restricted; rely on the warning below.
-    }
-
-    if (roleIsWriteCapable) {
-      return {
-        ok: true as const,
-        serverVersion: 'MongoDB',
-        sessionReadOnly: false,
-        roleIsSuperuser: false,
-        warning: 'This MongoDB account has write-capable roles. Use a read-only account for safety.'
-      };
-    }
+    const version = await client.db(config.database).admin().serverInfo().catch(() => null);
     return {
       ok: true as const,
-      serverVersion: 'MongoDB',
-      sessionReadOnly: false,
+      serverVersion: String(version?.version ?? 'MongoDB'),
+      sessionReadOnly: true,
       roleIsSuperuser: false,
-      warning: 'Use a MongoDB user with read-only privileges for safety.'
+      warning: null
     };
   } catch (error) {
     return { ok: false as const, error: cleanError(error) };
@@ -771,8 +763,29 @@ async function getMongoClient(config: TargetConfig, connectionId: string): Promi
   const client = new MongoClient(config.connectionUri, {
     connectTimeoutMS: timeoutMs('mongodb'),
     serverSelectionTimeoutMS: timeoutMs('mongodb'),
-    maxPoolSize: 2
+    maxPoolSize: 2,
+    lookup: guardedLookup as any,
+    tls: process.env.NODE_ENV === 'production' || config.sslMode !== 'disable',
+    tlsAllowInvalidCertificates: false,
+    tlsAllowInvalidHostnames: false,
+    tlsInsecure: false
   });
+  try {
+    const db = client.db(config.database);
+    await db.command({ ping: 1 });
+    const status = await db.command({ connectionStatus: 1 });
+    const users = status?.authInfo?.authenticatedUsers ?? status?.authenticatedUsers ?? [];
+    const roles = users.flatMap((user: any) => user.roles ?? []);
+    const readOnlyRoleNames = new Set(['read', 'readAnyDatabase']);
+    if (!roles.length || roles.some((role: any) => !readOnlyRoleNames.has(role.role))) {
+      throw new TargetConfigurationError(
+        'MongoDB requires a built-in read-only user with only read or readAnyDatabase roles.'
+      );
+    }
+  } catch (error) {
+    await client.close().catch(() => undefined);
+    throw error;
+  }
   mongoClients.set(connectionId, { client, lastUsed: Date.now() });
   if (mongoClients.size > MAX_MONGO_CLIENTS) {
     const oldest = [...mongoClients.entries()]
@@ -1032,6 +1045,7 @@ export async function runDatabaseQuery(
     const query = tableCountOperation ? null : validateDialectSql(rawQuery, allowed);
     const connection = await mysqlConnection(config);
     try {
+      await assertMysqlReadOnlyRole(connection);
       try {
         await connection.query('SET TRANSACTION READ ONLY');
       } catch (error) {

@@ -23,7 +23,7 @@ export default function ConnectionForm({ connection, onClose, onSave }: Props) {
   const [username, setUsername] = useState(connection?.username ?? '');
   const [password, setPassword] = useState('');
   const [connectionUri, setConnectionUri] = useState('');
-  const [sslMode, setSslMode] = useState(connection?.ssl_mode ?? 'prefer');
+  const [sslMode, setSslMode] = useState(connection?.ssl_mode ?? 'require');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 

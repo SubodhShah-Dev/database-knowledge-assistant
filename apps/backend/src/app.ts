@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
+import { randomUUID } from 'node:crypto';
 import cors from 'cors';
 import helmet from 'helmet';
 import morgan from 'morgan';
@@ -14,13 +15,39 @@ import { userApiKeysRouter } from './routes/userApiKeys.routes';
 import { userModelsRouter } from './routes/userModels.routes';
 import { profileRouter } from './routes/profile.routes';
 import { LlmUnavailableError } from './services/llm';
+import { limiter } from './middleware/rateLimit';
 
 export const app = express();
 
+declare global {
+  namespace Express {
+    interface Request { requestId: string; }
+  }
+}
+
+const proxyHops = process.env.TRUST_PROXY_HOPS;
+if (proxyHops && (!/^\d+$/.test(proxyHops) || Number(proxyHops) > 10)) {
+  throw new Error('TRUST_PROXY_HOPS must be an integer from 0 to 10.');
+}
+app.set('trust proxy', proxyHops ? Number(proxyHops) : false);
+
+
 app.use(helmet());
-app.use(cors({ origin: process.env.FRONTEND_ORIGIN || 'http://localhost:5173', credentials: true }));
+app.use((req, res, next) => {
+  const requestId = randomUUID();
+  res.setHeader('X-Request-Id', requestId);
+  (req as express.Request & { requestId: string }).requestId = requestId;
+  next();
+});
+const frontendOrigins =
+  (process.env.FRONTEND_ORIGIN || 'http://localhost:5173,http://localhost:4173,http://127.0.0.1:4173')
+  .split(',')
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+app.use(cors({ origin: frontendOrigins, credentials: true }));
 app.use(express.json({ limit: '1mb' }));
 app.use(morgan('tiny'));
+app.use('/api', limiter('api-ip', 600, 15 * 60 * 1000));
 
 app.get('/api/health', async (_req, res) => {
   let dbStatus = 'unknown';
@@ -43,7 +70,7 @@ app.use('/api/auth', authRouter);
 app.use('/api/models', modelsRouter);
 app.use('/api/connections', connectionsRouter);
 app.use('/api/conversations', conversationsRouter);
-app.use('/api/questions', questionsRouter);
+app.use('/api/questions', limiter('questions-ip', 100, 15 * 60 * 1000), questionsRouter);
 app.use('/api/recovery', recoveryRouter);
 app.use('/api/user/api-keys', userApiKeysRouter);
 app.use('/api/user/models', userModelsRouter);

@@ -4,7 +4,7 @@
 
 **Back to:** [Implementation Walkthrough — Step 8](../history/implementation-walkthrough.md#9-step-8--tests-e2e-and-documentation) · [Concept index](../history/implementation-walkthrough.md#concept-index)
 
-> **Current implementation note:** supported target engines are PostgreSQL, MySQL/MariaDB/TiDB, and MongoDB. PostgreSQL uses a read-only transaction; MySQL requests one and rolls back; MongoDB relies on allowlisted stages and account privileges. SQL Server and SQLite are not supported. Provider API keys are encrypted like connection secrets.
+> **Current implementation note:** supported target engines are PostgreSQL, MySQL/MariaDB/TiDB, and MongoDB. PostgreSQL uses read-only transactions and session defaults; MySQL requests read-only transactions; MongoDB requires built-in read-only roles. Production connections require verified TLS. SQL Server and SQLite are not supported. Provider API keys are encrypted like connection secrets.
 
 ## What it is
 
@@ -74,11 +74,11 @@ flowchart LR
 
 ## 2. Authentication and authorization
 
-- [ ] Passwords are hashed with bcrypt (cost 10+) and never stored or logged in plaintext.
+- [x] Passwords are hashed with bcrypt cost 12 and never stored or logged in plaintext.
 - [ ] Signup normalizes email (trim + lowercase) before uniqueness checks.
 - [ ] Login failures do not reveal whether the email exists.
-- [ ] JWTs expire (2 h in this app), are signed with a strong secret, and include `sub`.
-- [ ] `requireAuth` rejects missing, malformed, expired, and invalid tokens with `401`. Accepts `Authorization: Bearer` header or `token` HttpOnly cookie.
+- [x] JWTs expire after 2 hours, use HS256 with issuer/audience checks, and include `sub` and a unique session id.
+- [x] `requireAuth` rejects missing, malformed, expired, revoked, and invalid tokens with `401`; session ids are checked against the app database.
 - [ ] Tokens set as `HttpOnly`, `SameSite=Strict` cookies on signup/login; cleared on logout.
 - [ ] Frontend sends `credentials: 'include'` on all API fetches.
 - [ ] Every connection query includes `owner_id = req.user.id`.
@@ -87,14 +87,11 @@ flowchart LR
 - [ ] Session creation requires an owned `connectionId`; `PATCH` rejects `connectionId`.
 - [ ] Questions derive the connection from the owned conversation, never from the request body.
 - [ ] Admin-only routes (if any) check `role`, not just authentication.
-- [ ] Logout calls `POST /api/auth/logout` which clears the cookie; server-side revocation is a documented gap.
+- [x] Logout calls `POST /api/auth/logout`, revokes the current server-side session, and clears the cookie.
 
-**Accepted MVP trade-off:** the API sets an HttpOnly cookie, but the web client still
-mirrors the JWT in `localStorage` and sends it as a Bearer header, so XSS can still
-exfiltrate the token. Tokens also cannot be revoked before expiry. The remaining
-migration is to stop persisting the token in the client and add CSRF protection plus
-refresh/revocation. Until then, CSP, output escaping, and dependency hygiene matter
-more than usual.
+**Accepted MVP trade-off:** the web client still mirrors the JWT in `localStorage`
+and sends it as a Bearer header, so XSS can still exfiltrate a token. Server-side
+revocation limits exposure after logout, but there is no refresh-token flow or MFA.
 
 ## 3. Target-database safety
 
@@ -113,11 +110,11 @@ Layer the controls; do not rely on one:
 
 Checklist:
 
-- [ ] The connection test warns when the role is a superuser or has write grants.
+- [x] PostgreSQL connection tests report superuser/write grants; its query pool forces read-only sessions. MongoDB connections are rejected unless the detected built-in roles are read-only.
 - [ ] The demo target uses a dedicated non-superuser role with only `SELECT`.
 - [ ] The pool sets `default_transaction_read_only=on` as a session default.
 - [ ] Every data query runs inside an explicit read-only transaction.
-- [ ] The AST guard rejects multiple statements, DML, DDL, `COPY`, `SET`, `SHOW`, `SELECT INTO`, and locking clauses.
+- [x] The AST guard rejects multiple statements, DML, DDL, `COPY`, `SET`, `SHOW`, `SELECT INTO`, locking clauses, and known unsafe PostgreSQL functions.
 - [ ] CTE bodies are checked, not just the outer statement.
 - [ ] Unqualified names normalize to `public`; quoted identifiers are handled consistently.
 - [ ] `pg_catalog` and `information_schema` are rejected in data queries.
@@ -166,27 +163,25 @@ Checklist:
 
 ## 6. Abuse limits and logging
 
-- [ ] Rate-limit login/signup by IP and email.
-- [ ] Rate-limit question requests per user and per conversation.
-- [ ] Rate-limit connection tests and schema refreshes; a test endpoint is otherwise a port scanner.
+- [x] Persistent PostgreSQL-backed limits cover auth by IP, API traffic by IP, question traffic by IP and user, and connection create/test/schema requests by user.
 - [ ] Cap connections per user (`MAX_CONNECTIONS_PER_USER`).
 - [ ] Cap selected tables (`MAX_SELECTED_TABLES`) and reject over-cap selections.
 - [ ] Cap question length and conversation history.
 - [ ] Cap LLM output tokens and request timeout.
-- [ ] Log request id, user id, route, status, and latency — not bodies containing secrets.
+- [x] Responses carry generated request ids; auth and connection create/delete security events are written to the audit table without secrets.
 - [ ] Redact authorization headers, cookies, passwords, ciphertext, and provider keys.
 - [ ] Do not log full result sets; log row counts and timing instead.
 - [ ] Provider errors are logged redacted; the client gets a curated message.
 - [ ] Production does not return stack traces.
-- [ ] Audit events (connection created/deleted, session deleted, question asked) are recorded without secrets.
+- [ ] Extend audit events to session deletion, question execution, and authorization denials; there is no audit-log UI.
 
-**SSRF warning:** a user-supplied host lets the API connect to arbitrary network addresses, including internal services and cloud metadata (`169.254.169.254`). The current guard blocks link-local, multicast, reserved, and metadata addresses, normalises IPv4-mapped IPv6, rejects Unix socket paths, supports optional `DB_ALLOWED_HOSTS`, and resolves DNS before connecting. DNS rebinding remains a residual risk; do not claim it is solved by hostname validation.
+**SSRF controls:** the guard blocks link-local, multicast, reserved, and cloud metadata addresses, normalises IPv4-mapped IPv6, rejects Unix socket paths, pins MySQL connections to validated DNS results, and checks PostgreSQL/MongoDB socket lookups. Production blocks private and loopback ranges unless explicitly allowlisted in `DB_ALLOWED_HOSTS`. Managed MongoDB SRV discovery and public network egress still need deployment-level monitoring and tight allowlists.
 
 ## 7. Deployment and operations
 
 - [ ] The API runs as a long-lived process (not serverless) so pools and timeouts behave predictably.
 - [ ] The app database and target databases are not publicly exposed.
-- [ ] Database TLS is used where the network is not trusted; `ssl_mode` is explicit.
+- [x] Production target connections require verified TLS; new connections default to `require`.
 - [ ] `FRONTEND_ORIGIN` is set to the deployed frontend, not `*`.
 - [ ] Secrets are injected by the platform/secret manager, not baked into images.
 - [ ] The API has a health check that does not require the LLM.
@@ -200,24 +195,21 @@ Checklist:
 
 Be explicit about what this build does **not** do:
 
-- JWT as `HttpOnly` `SameSite=Strict` cookie (XSS-exfiltration mitigated; CSRF mitigated by `SameSite=Strict`; no refresh/revocation yet).
+- JWT as an `HttpOnly` `SameSite=Strict` cookie plus a bearer token in local storage; revocation is server-side, but there is no refresh flow.
 - Credentials encrypted in the app DB via envelope encryption, not a vault/KMS.
-- Shared network egress for user-supplied hosts (SSRF residual risk).
+- Shared network egress for user-supplied hosts; production allowlists and outbound firewall policy remain important.
 - No target-query cancellation: the Stop button aborts the LLM stream and the HTTP request, but a running target query may continue until `statement_timeout`.
 - No per-user LLM keys; the app uses one configured provider key.
 - No MFA, SSO, or organization/team roles.
-- No full audit-log UI; server logs are the record.
+- No full audit-log UI; only selected security events are currently recorded.
 - No formal penetration test.
 
 ## Hardening backlog
 
-1. Add refresh-token rotation and server-side revocation for JWT sessions.
-2. Move connection encryption to a KMS/vault with per-record data keys and rotation.
-3. Add per-user and global rate limits with observable 429s.
-4. Add query cancellation (`pg_cancel_backend`) tied to the request abort signal.
-5. Add an audit log table for security-relevant actions.
-6. Add CSP, security headers, and a dependency policy in CI.
-7. Add MFA and team roles if the app becomes multi-tenant.
+1. Move connection encryption to a KMS/vault with per-record data keys and rotation.
+2. Add query cancellation (`pg_cancel_backend`) tied to the request abort signal.
+3. Expand audit event coverage and add an audit log UI.
+4. Add MFA and team roles if the app becomes multi-tenant.
 8. Add a secrets scanner and SAST to CI.
 9. Commission a penetration test before handling regulated data.
 
