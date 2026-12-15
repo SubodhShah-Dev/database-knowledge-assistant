@@ -350,15 +350,16 @@ In the browser:
    git push origin v1.0.0
    ```
 
-5. The desktop workflow builds a Windows installer and Linux AppImage, then attaches
-   them to the repository's **Releases** page. Share that page; users choose the
-   installer for their operating system.
+5. The desktop workflow builds a Windows installer, Linux AppImage, and macOS DMG/ZIP,
+   then attaches them to the repository's **Releases** page. Share that page; users
+   choose the installer for their operating system.
 
 The workflow fails if `VITE_API_URL` is missing, so it cannot silently ship an
 installer pointed at `localhost`. Users need internet access and accounts on the
 hosted service. The API must be able to reach each target database. A database bound
 to a user's laptop or private office network needs a self-hosted API/VPN or a separate
-local-agent design.
+local-agent design. The macOS build is unsigned by default; broad distribution requires
+Apple Developer signing and notarization credentials configured in GitHub Actions.
 
 ## 11. Troubleshooting
 

@@ -68,6 +68,13 @@
       ],
       "category": "Office",
       "syncDesktopName": true
+    },
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "category": "public.app-category.productivity"
     }
   },
   "allowScripts": {
